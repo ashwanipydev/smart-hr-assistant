@@ -85,3 +85,6 @@ Do not invent policy details.
 6. LLM integration and grounded prompting.
 7. Streamlit chat UI and source display.
 8. BM25-based vectorless retrieval and comparison.
+
+## Instructor materials
+- [Open the instructor materials](index.html) — both the complete teaching guide and the instructor quick start.
