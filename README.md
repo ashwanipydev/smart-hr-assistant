@@ -87,4 +87,4 @@ Do not invent policy details.
 8. BM25-based vectorless retrieval and comparison.
 
 ## Instructor materials
-- [Open the instructor materials](index.html) — both the complete teaching guide and the instructor quick start.
+- [Open the instructor materials](https://ashwanipydev.github.io/smart-hr-assistant/#) — both the complete teaching guide and the instructor quick start.
