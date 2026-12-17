@@ -1,0 +1,1253 @@
+================================================================================
+RAG TEACHING GUIDE
+A Complete Project-Based Curriculum for Teaching Retrieval-Augmented Generation
+================================================================================
+
+Project used for all examples:  Smart HR Policy Assistant (Python + LangChain)
+Location:  backend/smart-hr-assistant/
+Stack:     Python 3.12, LangChain, ChromaDB, Google Gemini (embeddings + LLM)
+Data:      3 PDFs — attendance_policy.pdf, leave_policy.pdf, salary_policy.pdf
+
+--------------------------------------------------------------------------------
+HOW TO USE THIS GUIDE
+--------------------------------------------------------------------------------
+
+This guide is organized into 7 MODULES, each covering a group of RAG concepts.
+Within each module there are numbered LESSONS. Each lesson follows the same shape:
+
+    CONCEPT        -> What the idea IS (plain English, no code yet)
+    WHY IT MATTERS -> Why it exists / what breaks without it
+    IN THIS PROJECT-> The exact file + line(s) where the project implements it
+    TRY IT         -> A small exercise for students (run / edit / observe)
+    DISCUSSION     -> 2-3 questions to ask the class to check understanding
+
+You do NOT have to teach the modules in strict order, but Modules 1-2 are
+prerequisites for everything else. Module 6 (Grounding) is the "payoff" —
+it's the reason the whole pipeline exists, so make sure you land it.
+
+Estimated total: 7 modules, 24 lessons. Roughly 2-3 teaching sessions if you
+do 3-4 lessons per session with hands-on time.
+
+================================================================================
+MODULE 1 — WHY RAG? (THE PROBLEM)
+================================================================================
+
+The goal of Module 1 is to make students FEEL the problem before showing the
+solution. Don't jump to code. Spend time here.
+
+--------------------------------------------------------------------------------
+LESSON 1.1 — What is a Large Language Model, really?
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  A Large Language Model (LLM) like Gemini or GPT is a pattern-completing
+  engine. Given some text, it predicts the most likely next token. It is
+  impressively good at this, but it has two fundamental limits:
+
+    1. KNOWLEDGE CUTOFF — It only "knows" what was in its training data,
+       up to a fixed date. It does not know your company's policies.
+    2. HALLUCINATION — When it doesn't know the answer, it does NOT say
+       "I don't know." It invents a plausible-sounding answer. The more
+       authoritative the question, the more confidently it lies.
+
+WHY IT MATTERS:
+  These two limits are fatal for a business use case. An HR chatbot that
+  invents a leave policy will get employees into real trouble. You cannot
+  ship an LLM that confabulates policy.
+
+IN THIS PROJECT:
+  There is no code yet — this is the motivation. The whole project (Phases
+  1-7) exists to fix limit #2 by giving the LLM *ground truth* to read from.
+
+TRY IT:
+  Ask a general-purpose LLM (no documents attached): "What is our company's
+  annual paid leave policy?" Watch it invent one. That fake answer is the
+  enemy of this entire course.
+
+DISCUSSION:
+  - Why is hallucination MORE dangerous in HR/finance/medical than in
+    creative writing?
+  - If an LLM can't know your company's rules, where should those rules live?
+
+--------------------------------------------------------------------------------
+LESSON 1.2 — The two naive (broken) solutions
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  People try two obvious fixes, and both fail:
+
+    SOLUTION A — "Just put all the policies in the prompt."
+      Stuff every policy PDF into the system prompt so the LLM "remembers"
+      them. PROBLEMS:
+        - Prompts have a length limit (context window). 100 policy PDFs won't
+          fit.
+        - Even if they fit, it's expensive (you pay for every token on every
+          request) and the LLM's attention spreads thin — it performs worse
+          on long contexts.
+
+    SOLUTION B — "Fine-tune the model on the policies."
+      Train the model on your policy corpus so it "learns" the answers.
+      PROBLEMS:
+        - Expensive and slow; you must re-train every time a policy changes.
+        - Fine-tuning is unreliable for FACTS. The model may memorize or may
+          not; you can't easily verify it changed.
+        - No citations. You still don't know WHERE an answer came from.
+
+WHY IT MATTERS:
+  Both naive solutions fail for the SAME reason: they bake knowledge INTO the
+  model's weights. RAG's insight is to keep knowledge OUTSIDE the model, in a
+  searchable store, and feed only the relevant slice in at query time.
+
+IN THIS PROJECT:
+  Again no code — this is the design decision that shapes everything. Our
+  policies live in PDFs on disk, NOT in the model. We search them at runtime.
+
+TRY IT:
+  (Conceptual) Take the 3 PDFs. How many tokens is that? Compare to a typical
+  context window. What if the company had 300 policies?
+
+DISCUSSION:
+  - Which naive solution is cheaper to maintain? Why?
+  - What do both naive solutions have in common that RAG avoids?
+
+--------------------------------------------------------------------------------
+LESSON 1.3 — The RAG idea in one sentence
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  RAG = **R**etrieval-**A**ugmented **G**eneration.
+
+  "Before the LLM answers, RETRIEVE the relevant documents from an external
+  store, AUGMENT the prompt with them, and have the LLM GENERATE an answer
+  grounded in that retrieved text."
+
+  The LLM's job shrinks from "know everything and answer" to
+  "read these specific passages and answer based only on them."
+
+WHY IT MATTERS:
+  This single architectural decision solves both limits from Lesson 1.1:
+    - Knowledge cutoff -> the store can be updated anytime (new PDF in, re-
+      embed, done). No retraining.
+    - Hallucination  -> we instruct the LLM to use ONLY the retrieved text,
+      and to SAY SO when the answer isn't there.
+
+IN THIS PROJECT:
+  The 7 phases map directly onto the RAG pipeline:
+
+    R  =  Retrieve:  Phase 5 (src/retriever.py)
+    A  =  Augment:   Phase 6 prompt building (src/chatbot.py _build_prompt)
+    G  =  Generate:  Phase 6 LLM call (src/chatbot.py answer_question)
+
+  And the "R" only works because of the preparation phases:
+
+    Phase 2  Load     (src/document_loader.py)  read PDFs -> text
+    Phase 3  Split    (src/text_splitter.py)    text -> chunks
+    Phase 4  Embed    (src/vector_store.py)     chunks -> vectors -> DB
+    Phase 5  Retrieve (src/retriever.py)        question -> top-k chunks
+    Phase 6  Generate (src/chatbot.py)          chunks + question -> answer
+    Phase 7  UI       (app.py)                  wire it into a chat
+
+TRY IT:
+  Trace one question through the 7 phases on paper. For "When is salary
+  credited?", write down what each phase does.
+
+DISCUSSION:
+  - Why do we need Phases 2-4 (prepare) before we can do Phase 5 (retrieve)?
+  - What would break if we skipped Phase 3 (chunking) and embedded whole PDFs?
+
+================================================================================
+MODULE 2 — PREPARING THE DATA (PHASES 2-3)
+================================================================================
+
+Goal: students understand that RAG quality is determined at index time, not
+query time. Garbage chunks in -> garbage retrieval out.
+
+--------------------------------------------------------------------------------
+LESSON 2.1 — Document loading: getting text out of a PDF
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  A PDF is a layout format, not a text format. Extracting clean text from it
+  is a real engineering problem (multi-column layouts, headers, footers,
+  images). We get one unit of text per page, plus METADATA that records where
+  it came from.
+
+  Metadata is the backbone of the whole project. Every piece of text carries
+  a little ID tag: "I came from leave_policy.pdf, page 1." Without it, you
+  could never cite a source.
+
+WHY IT MATTERS:
+  Citations are non-negotiable for a trustworthy assistant. The user (and the
+  auditor) must be able to click through to page 1 of the leave policy. The
+  metadata we attach HERE is what the UI shows LATER.
+
+IN THIS PROJECT:
+  File: src/document_loader.py, function load_documents()
+  - Reads every *.pdf in the data/ directory (sorted, for determinism).
+  - Uses pypdf's PdfReader to extract text per page.
+  - Builds one langchain_core.documents.Document per page with:
+        page_content = the page's text
+        metadata = {
+            "source":       full path,
+            "filename":     e.g. "leave_policy.pdf",
+            "page":         1-based page number,
+            "total_pages":  how many pages the PDF has,
+        }
+  - Skips blank pages and unreadable files gracefully.
+
+TRY IT:
+  Run test_loader.py. Print the metadata of each Document. Confirm you get
+  3 documents (one per PDF page in this corpus).
+
+DISCUSSION:
+  - Why is "filename" a separate field from "source" (the full path)?
+    (Answer: "source" is for debugging/debug; "filename" is what we show
+    users — a full Windows path in a chat UI is ugly.)
+  - What happens to a multi-page policy? Does each page become its own
+    Document? (Yes — and that's why Phase 3 splits further.)
+
+--------------------------------------------------------------------------------
+LESSON 2.2 — Why we chunk: the LLM can't swallow a whole document
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  Even a single policy page can be 2000+ characters. Embedding models have a
+  max input length, and — more importantly — a VECTOR represents ONE coherent
+  idea. If you embed an entire 3-page policy, you get a "blended" vector that
+  matches a bit of everything and a lot of nothing.
+
+  Chunking = cutting text into small, self-contained passages (a paragraph or
+  a few sentences) so each chunk gets a CLEAN vector that matches the specific
+  question about that passage.
+
+WHY IT MATTERS:
+  Chunk size is THE most impactful knob in RAG. Too small -> a single chunk
+  lacks context ("18 days" with no mention of "leave"). Too big -> the vector
+  is muddy and retrieval precision drops. Getting this right is what makes or
+  breaks the "R."
+
+IN THIS PROJECT:
+  We use 800-character chunks with 120-character overlap. (See Lessons 2.3-2.5
+  for why those numbers.)
+
+TRY IT:
+  (Conceptual) Look at page 1 of leave_policy.pdf. Where would you cut it into
+  2-3 chunks so each chunk still makes sense on its own?
+
+DISCUSSION:
+  - What's wrong with a chunk that is just "18 days per year"?
+  - What's wrong with a chunk that is the entire 5-page policy?
+
+--------------------------------------------------------------------------------
+LESSON 2.3 — Chunk size: the 800-character target
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  chunk_size is the MAXIMUM length of a chunk. The splitter tries to keep
+  chunks near this size, never over it (it breaks on the last safe separator
+  before exceeding the limit).
+
+  800 characters is about 150-200 words, about 3-6 sentences. That's roughly
+  one "thought unit" — a single policy rule explained.
+
+WHY IT MATTERS:
+  The size must fit inside the embedding model's input window AND inside the
+  LLM's context when we later stuff k chunks into the prompt. 800 is a safe
+  default for most embedding models.
+
+IN THIS PROJECT:
+  File: src/text_splitter.py, function split_documents()
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=800,
+            ...
+        )
+  The splitter is told "aim for 800 chars." In our corpus it produced chunks
+  of 636-784 characters (just under the cap).
+
+TRY IT:
+  Change chunk_size to 400 and re-run test_splitter.py. Count the chunks —
+  you'll get MORE, smaller ones. Change it to 1500 — you'll get FEWER, bigger
+  ones. Observe how the number of chunks changes.
+
+DISCUSSION:
+  - If you halve chunk_size, roughly what happens to the number of chunks?
+  - Why isn't "smaller is always better" true?
+
+--------------------------------------------------------------------------------
+LESSON 2.4 — Chunk overlap: the 120-character safety net
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  A hard problem: a policy sentence might straddle the boundary between two
+  chunks. If chunk A ends mid-sentence and chunk B starts mid-sentence, NEITHER
+  chunk contains the full sentence, and a question about that sentence might
+  retrieve a chunk that's missing a key word.
+
+  Overlap fixes this. The last N characters of chunk A are REPEATED at the
+  start of chunk B. So any sentence near a boundary appears in full in at
+  least one chunk.
+
+  Our overlap is 120 chars, about 15% of the 800-char chunk. That's a common
+  heuristic: 10-20% of chunk size.
+
+WHY IT MATTERS:
+  Overlap is cheap insurance. It costs a little extra storage and a little
+  extra embedding cost, but it dramatically reduces "I almost had the answer"
+  retrieval failures.
+
+IN THIS PROJECT:
+  File: src/text_splitter.py
+        chunk_overlap=120
+  There's also a guard clause:
+        if chunk_overlap >= chunk_size:
+            raise ValueError(...)
+  This stops a silly config (overlap bigger than the chunk itself).
+
+TRY IT:
+  Set chunk_overlap=0. Re-run. Now set it to 400. Compare the total number of
+  characters across all chunks — it grows with overlap (the repeated parts).
+
+DISCUSSION:
+  - What's the trade-off of large overlap? (More storage, more embedding
+    cost, more near-duplicate chunks to retrieve.)
+  - Why is overlap a PERCENTAGE of chunk size, not a fixed number?
+
+--------------------------------------------------------------------------------
+LESSON 2.5 — Separators: where to cut
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  You don't want to cut in the middle of a word or a sentence. The splitter
+  takes a LIST of separators in priority order and breaks on the FIRST one
+  that keeps the chunk near the target size:
+
+      ["\n\n",  # paragraph break (best)
+       "\n",    # line break
+       " ",     # space (word boundary)
+       ""]      # character (last resort)
+
+  So it prefers to break between paragraphs, then lines, then words, and only
+  as a last resort between characters.
+
+WHY IT MATTERS:
+  Cutting at semantic boundaries (paragraphs) produces chunks that read
+  naturally. Cutting at random characters produces garbage. The recursive
+  strategy is what makes "recursive" in RecursiveCharacterTextSplitter — it
+  tries the most structural separator first, and only descends to less
+  structural ones when a "block" is still too big.
+
+IN THIS PROJECT:
+  File: src/text_splitter.py
+        DEFAULT_SEPARATORS = ["\n\n", "\n", " ", ""]
+        ...
+        separators=DEFAULT_SEPARATORS
+
+TRY IT:
+  Read one of the generated chunks. Does it start and end at a natural
+  boundary (paragraph / sentence)? Where did the splitter actually cut?
+
+DISCUSSION:
+  - Why is "" (empty string) in the list at all? (Last resort when no other
+    separator exists within the size window.)
+  - What if a document had no paragraphs (one giant blob)? Which separator
+    would win?
+
+--------------------------------------------------------------------------------
+LESSON 2.6 — Metadata preservation through the split
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  When you split one page-Document into 3 chunks, each chunk must STILL know
+  it came from that page. Otherwise, after retrieval, you can't cite the
+  source. The splitter automatically INHERITS the parent's metadata to every
+  child chunk, and we add one more field (chunk_index) for debugging.
+
+WHY IT MATTERS:
+  This is the "boring but critical" detail. If metadata gets lost in the
+  split, your Phase 7 UI has no citations, and the whole trust story
+  collapses. The metadata thread runs through every phase.
+
+IN THIS PROJECT:
+  File: src/text_splitter.py, lines 42-44
+        for index, chunk in enumerate(chunks):
+            chunk.metadata["chunk_index"] = index
+  The source/filename/page/total_pages are inherited automatically by
+  split_documents(). The chunk_index is added so you can tell "this is the
+  2nd chunk of page 1" from "the 2nd chunk of page 2."
+
+TRY IT:
+  In test_splitter.py, print every chunk's full metadata dict. Confirm
+  filename + page survived the split, and that chunk_index is unique.
+
+DISCUSSION:
+  - Why do we need chunk_index if we already have page?
+    (A page can become multiple chunks; page alone is ambiguous within a
+    page.)
+  - What would the UI show if metadata was NOT preserved?
+
+================================================================================
+MODULE 3 — EMBEDDINGS & THE VECTOR STORE (PHASE 4)
+================================================================================
+
+Goal: students understand that "search by meaning" is what makes RAG different
+from keyword search, and that this is where the real cost (API calls) lives.
+
+--------------------------------------------------------------------------------
+LESSON 3.1 — What is an embedding?
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  An embedding is a LIST OF NUMBERS (a vector) that represents the MEANING of
+  a piece of text. "Paid leave," "annual leave," and "time off" get vectors
+  that are CLOSE together in this number-space. "Salary" and "leave" get
+  vectors that are FAR apart.
+
+  The magic: meaning becomes geometry. "Similar meaning" becomes "short
+  distance between vectors." And finding similar text becomes a geometry
+  problem (nearest neighbors) instead of a keyword-matching problem.
+
+WHY IT MATTERS:
+  Keyword search fails on synonyms. A user asks "how many days can I take off?"
+  but the policy says "annual paid leave." No shared keyword. Embeddings
+  bridge that gap because "take off" and "paid leave" live near each other in
+  vector space.
+
+IN THIS PROJECT:
+  File: src/vector_store.py
+        embeddings = GoogleGenerativeAIEmbeddings(model="gemini-embedding-001")
+  Each chunk's text is sent to Gemini, which returns a high-dimensional
+  vector (hundreds of numbers). That vector is stored alongside the chunk.
+
+TRY IT:
+  (Optional, if API budget allows) Call the embeddings model on two short
+  phrases, "I need time off" and "annual leave policy," and print both
+  vectors' first 10 numbers. They won't be identical but the pattern is the
+  point.
+
+DISCUSSION:
+  - Why can't we just use the raw text for search? What's the limitation of
+    string matching?
+  - If "leave" and "vacation" are near in vector space, what does that mean
+    for a query about "vacation"?
+
+--------------------------------------------------------------------------------
+LESSON 3.2 — Why embeddings must come from an API (and not a local model)
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  Embedding models are usually large neural networks. Running one locally
+  requires a C/C++ runtime (onnxruntime, etc.) and often a compiler to build
+  native extensions. This project deliberately uses Gemini's EMBEDDING API
+  instead of a local ONNX model.
+
+WHY IT MATTERS:
+  This is a real-world constraint students should see: "works in the tutorial"
+  vs. "works on your machine." On a machine with no C compiler, the local
+  embedding route is a dead end. The API route always works and gives better
+  quality. The trade-off: every index-time embed is a paid API call.
+
+IN THIS PROJECT:
+  File: src/vector_store.py — uses GoogleGenerativeAIEmbeddings (API).
+  The requirements.txt pins chromadb, which pulls onnxruntime (a local-model
+  dependency) — but we never USE the local model. We use the API.
+
+TRY IT:
+  (Conceptual) How many times do we call the embedding API? (Once per chunk at
+  index time, plus once per question at query time. NOT once per user — the
+  index is built once.)
+
+DISCUSSION:
+  - When does the embedding API get called? (Index time: once per chunk.
+    Query time: once per question.)
+  - Why is "build once, query many" a good cost model for a chatbot?
+
+--------------------------------------------------------------------------------
+LESSON 3.3 — The vector store: ChromaDB
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  A vector store is a DATABASE for vectors. It stores (vector, text, metadata)
+  triples and answers the question "given this query vector, which stored
+  vectors are closest?" efficiently, using an index (Chroma uses an
+  approximate nearest-neighbor index).
+
+  ChromaDB is an embedded vector database — it runs in-process and persists
+  to a folder on disk. No separate server needed.
+
+WHY IT MATTERS:
+  Storing 6 vectors is trivial in a list. Storing 6 million is not. The
+  vector store gives you the index structure (HNSW, etc.) that makes
+  nearest-neighbor search fast at scale, plus persistence so you don't
+  re-embed on every app start.
+
+IN THIS PROJECT:
+  File: src/vector_store.py
+        vector_store = Chroma.from_documents(
+            documents=chunks,
+            embedding=embeddings,
+            persist_directory="./chroma_db",
+            collection_name="hr_policies",
+        )
+  - persist_directory="./chroma_db" -> the on-disk location (gitignored).
+  - collection_name="hr_policies"  -> a named "table" inside the store.
+  - from_documents() embeds each chunk and stores (vector, text, metadata).
+
+TRY IT:
+  Run test_vector_store.py. It wipes ./chroma_db, rebuilds, and confirms
+  count=6. Then ls the ./chroma_db folder — you'll see chroma.sqlite3 plus a
+  collection directory.
+
+DISCUSSION:
+  - Why is ./chroma_db in .gitignore? (It's a generated artifact, large, and
+    machine-specific. You rebuild it, you don't commit it.)
+  - What's a "collection"? Why not just one flat list of vectors?
+    (A collection is a namespace — you could have "hr_policies" and
+    "engineering_docs" in the same store without them mixing.)
+
+--------------------------------------------------------------------------------
+LESSON 3.4 — Why "rebuild" means "wipe the folder"
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  from_documents() APPENDS to a collection. If you run it twice, you get
+  duplicate chunks (12 instead of 6). The clean pattern in this project:
+  the TEST HARNESS wipes ./chroma_db before building, but the function itself
+  stays a simple from_documents.
+
+WHY IT MATTERS:
+  This is a common source of confusion: "I ran the build twice and now my
+  retrieval returns duplicates." Understanding that the function doesn't
+  clean up, and that the caller is responsible, is important. In production
+  you'd either use a transactional upsert or a versioned collection name.
+
+IN THIS PROJECT:
+  The test harnesses (test_vector_store.py, test_retriever.py, test_chatbot.py)
+  all start with:
+        shutil.rmtree(CHROMA_DIR, ignore_errors=True)
+  create_vector_store() itself does NOT wipe — it's the caller's job.
+
+TRY IT:
+  Run create_vector_store() twice WITHOUT wiping. Then check
+  vector_store._collection.count() — you'll see 12, not 6.
+
+DISCUSSION:
+  - Why keep the wipe in the test harness and NOT in create_vector_store()?
+    (Separation of concerns: the function does one thing — build a store.
+    "How to reset state" is a policy decision for the caller.)
+  - How would you handle "new policy PDF added, don't lose the old ones"?
+
+================================================================================
+MODULE 4 — RETRIEVAL (PHASE 5)
+================================================================================
+
+Goal: students understand that retrieval is a SEARCH, not an ANSWER, and that
+k is the precision/recall dial.
+
+--------------------------------------------------------------------------------
+LESSON 4.1 — similarity_search: the "R" in RAG
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  Given a question, similarity_search(question, k):
+    1. Embeds the question (API call) into a vector.
+    2. Finds the k stored vectors closest to it.
+    3. Returns the corresponding (text, metadata) chunks, most-relevant first.
+
+  That's it. It finds passages. It does NOT understand them or answer from
+  them. The "generation" is a completely separate step.
+
+WHY IT MATTERS:
+  Keeping retrieval and generation separate is the core architectural win.
+  You can swap the retriever (try BM25, try a different DB, try hybrid search)
+  without touching the LLM code, and vice versa. They're independently testable.
+
+IN THIS PROJECT:
+  File: src/retriever.py — the ENTIRE retriever is one line:
+        def retrieve_context(vector_store, question, k=4):
+            return vector_store.similarity_search(question, k=k)
+  The value of the file is the CONTRACT (the docstring): "I return a list of
+  Documents, most-relevant first, each with .page_content and .metadata."
+
+TRY IT:
+  Run test_retriever.py. It asks 4 questions and checks that the top-1 result
+  is the expected policy file. 4/4 pass in the live run.
+
+DISCUSSION:
+  - Why is the retriever a one-liner? Is that "too simple"?
+    (The complexity lives in the store + embeddings, not in the call. The
+    one-liner is a clean seam.)
+  - What would you change if the top-1 was sometimes the wrong policy?
+
+--------------------------------------------------------------------------------
+LESSON 4.2 — k: the precision/recall dial
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  k = how many chunks to retrieve. It's a trade-off:
+
+    k too SMALL  -> you might MISS the chunk that has the answer (low recall).
+                    The LLM gets insufficient context and may refuse or
+                    hallucinate.
+    k too LARGE  -> you retrieve IRRELEVANT chunks (low precision). The LLM's
+                    context gets noisy, answers get muddled, and you waste
+                    tokens.
+
+  The sweet spot depends on how much a policy is spread across chunks. In this
+  corpus, k=3 was enough for all 4 test questions to get the right policy at
+  rank 1.
+
+WHY IT MATTERS:
+  k is the cheapest knob to tune. You don't retrain, you don't re-embed — you
+  just change one number and re-test. It's the first thing you reach for when
+  retrieval quality is off.
+
+IN THIS PROJECT:
+  - test_retriever.py uses k=3.
+  - app.py uses RETRIEVAL_K = 3.
+  - retrieve_context defaults to k=4 (a slightly safer default for production).
+
+TRY IT:
+  In test_retriever.py, change k from 3 to 1. Re-run. Do all 4 questions still
+  get the right policy at rank 1? Now change k to 6. What extra (irrelevant)
+  chunks show up?
+
+DISCUSSION:
+  - Why is a HIGHER k not always better for the LLM?
+  - How would you decide the "right" k for a NEW corpus you don't know yet?
+    (Build a small eval set of Q&A pairs, sweep k, measure top-1 accuracy.)
+
+--------------------------------------------------------------------------------
+LESSON 4.3 — Why rank-1 accuracy matters (and what "embedding clusters" mean)
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  In a well-embedded corpus, the chunks from ONE policy cluster tightly in
+  vector space, and clusters from DIFFERENT policies are far apart. So a
+  question about leave should have the leave chunks as its nearest neighbors
+  — usually at rank 1.
+
+  If you see the WRONG policy at rank 1, the likely causes are (in order of
+  likelihood): bad chunking, bad embeddings, or the question phrased in a way
+  that's ambiguous across policies.
+
+WHY IT MATTERS:
+  Rank-1 accuracy on a small eval set is your fastest feedback signal for the
+  whole RAG pipeline. If rank-1 is wrong, no amount of prompt engineering in
+  Phase 6 will save you — the LLM never even saw the right text.
+
+IN THIS PROJECT:
+  The live run: all 4 spec questions got the correct policy at rank 1. The
+  3rd-ranked result was almost always the WRONG policy (clusters are tight).
+
+TRY IT:
+  In test_retriever.py, print ALL retrieved chunks (not just top-1) with their
+  filenames. Confirm rank 1 is right and see how the other ranks fall.
+
+DISCUSSION:
+  - If rank-1 is wrong but rank-2 is right, does the LLM still have a chance?
+    (Yes — if k>=2, the right chunk is in context. But it's a weaker signal.)
+  - What's the difference between a retrieval problem and a generation problem?
+
+================================================================================
+MODULE 5 — THE GROUNDING LAYER (PHASE 6, PART 1: PROMPT DESIGN)
+================================================================================
+
+Goal: students understand that the PROMPT is what makes the LLM honest. The
+same model will hallucinate without these rules and refuse with them.
+
+--------------------------------------------------------------------------------
+LESSON 5.1 — The grounding prompt: 5 rules that stop hallucination
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  The system prompt in src/chatbot.py has exactly 5 rules. Each one addresses
+  a specific failure mode:
+
+    Rule 1: "Do not use external knowledge."
+            -> Kills the model's training-data answers. It must rely ONLY on
+               the retrieved chunks.
+    Rule 2: "Do not invent policy details."
+            -> Explicit ban on confabulation. Redundant with Rule 1 but
+               emphasized because it's the business-critical failure.
+    Rule 3: "If the answer is not available, respond exactly:
+             'Information not found in the provided HR policies.'"
+            -> THE most important rule. It gives the LLM a legal way to say
+               "I don't know." Without an explicit escape hatch, LLMs will
+               almost always try to answer.
+    Rule 4: "Keep answers clear and concise."
+            -> Prevents rambling that buries the answer or drifts into
+               off-topic territory.
+    Rule 5: "Mention the source document and page number."
+            -> Forces citations, which makes answers auditable and lets the
+               UI show "where this came from."
+
+WHY IT MATTERS:
+  This prompt is the difference between a chatbot you can trust and one you
+  can't. Students should understand that GROUNDING IS A PROMPTING TECHNIQUE,
+  not a model feature. The same Gemini model will behave completely
+  differently with and without these rules.
+
+IN THIS PROJECT:
+  File: src/chatbot.py
+        SYSTEM_PROMPT = """You are an HR Policy Assistant.
+        ...
+        Rules:
+        1. Do not use external knowledge.
+        2. Do not invent policy details.
+        3. If the answer is not available in the context, respond exactly:
+           "Information not found in the provided HR policies."
+        4. Keep answers clear and concise.
+        5. Mention the source document and page number."""
+
+TRY IT:
+  Take the prompt and DELETE Rule 3. Run the "maternity insurance" question.
+  Watch the LLM invent a provider. Add Rule 3 back. Watch it refuse. This is
+  the single most convincing demo in the course.
+
+DISCUSSION:
+  - Why is Rule 3 (the escape hatch) more important than Rules 1-2?
+  - If you only could keep ONE rule, which would it be and why?
+
+--------------------------------------------------------------------------------
+LESSON 5.2 — The "not found" string: a contract, not a suggestion
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  NOT_FOUND_STRING = "Information not found in the provided HR policies."
+  is a CONSTANT, not a magic string buried in the prompt. It's a CONTRACT
+  between the LLM (told to say this exact thing) and the code (told to detect
+  this exact thing).
+
+  The UI (Phase 7) checks:
+        if NOT_FOUND_STRING.lower() in answer.answer.lower():
+            st.warning(...)  # special "I couldn't find that" rendering
+
+  If the LLM deviates ("Sorry, I can't find that info"), the check FAILS and
+  the refusal gets rendered as a normal answer. That's why the prompt says
+  "respond EXACTLY" and why the code does a case-insensitive substring match
+  (a small safety net for minor LLM variations).
+
+WHY IT MATTERS:
+  This is a pattern students will reuse everywhere: when you need an LLM to
+  signal a state (not found, error, needs clarification), give it an EXACT
+  sentinel string and detect it in code. Never rely on the LLM's free-form
+  phrasing for control flow.
+
+IN THIS PROJECT:
+  File: src/chatbot.py
+        NOT_FOUND_STRING = "Information not found in the provided HR policies."
+  Detected in: test_chatbot.py (grounding check) and app.py (UI rendering).
+
+TRY IT:
+  In test_chatbot.py, change the check from substring to exact equality
+  (==). Re-run. Does it still catch the refusal? (The LLM might add a
+  trailing period or vary whitespace — that's why substring is more robust.)
+
+DISCUSSION:
+  - Why case-INSENSITIVE and substring, not exact match?
+  - What if the LLM said "I couldn't find that in the HR policies" (close but
+    not exact)? Would our detection catch it? How would you make it more
+    robust?
+
+--------------------------------------------------------------------------------
+LESSON 5.3 — Building the prompt: system rules + context + question
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  A grounded prompt has three parts, in this order:
+    1. SYSTEM RULES  — the grounding contract (who you are, what you must not
+                        do, what to say when you don't know).
+    2. CONTEXT       — the retrieved chunks, each LABELED with its source and
+                        page so the LLM knows where to cite from.
+    3. QUESTION      — the user's actual question.
+
+  The ORDER matters. Rules first (set the contract), context second (the
+  evidence), question last (the task). If you put the question first, the LLM
+  starts "answering" before it's read the rules.
+
+WHY IT MATTERS:
+  LLMs are sensitive to prompt structure. The "rules before content" ordering
+  is what makes the grounding reliable. And LABELING each chunk with
+  (source, page) is what makes Rule 5 (cite the source) actionable — the LLM
+  can only cite what it can see.
+
+IN THIS PROJECT:
+  File: src/chatbot.py
+        def _format_context(retrieved_context) -> str:
+            # Each chunk becomes:
+            #   ---
+            #   <chunk text>
+            #   (source: <filename>, page <page>)
+            #   ---
+        def _build_prompt(question, retrieved_context) -> str:
+            return (
+                f"{SYSTEM_PROMPT}\n\n"
+                f"Policy context:\n{context}\n\n"
+                f"Question: {question}"
+            )
+
+TRY IT:
+  Print the full prompt that gets sent to the LLM for one question. Read it as
+  if you were the LLM. Do the rules, the labeled context, and the question
+  make sense in that order?
+
+DISCUSSION:
+  - What would happen if we DIDN'T label the chunks with (source, page)?
+    (The LLM couldn't satisfy Rule 5 — it wouldn't know which page to cite.)
+  - Why use "---" separators between chunks? (Visual boundary so the LLM
+    doesn't merge two different policies into one "passage.")
+
+================================================================================
+MODULE 6 — GENERATION & THE ANSWER OBJECT (PHASE 6, PART 2)
+================================================================================
+
+Goal: students understand the OUTPUT contract — that the answer is a structured
+object with reliable sources, not just a blob of text.
+
+--------------------------------------------------------------------------------
+LESSON 6.1 — The Answer dataclass: answer + structured sources
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  The function returns an Answer dataclass:
+        @dataclass
+        class Answer:
+            answer: str                          # the LLM's text
+            sources: list[tuple[str, int]]       # [(filename, page), ...]
+
+  The KEY design decision: sources come from the RETRIEVED CHUNKS' METADATA,
+  NOT from parsing the LLM's text.
+
+  Why? Because the LLM might phrase citations however it wants ("as per the
+  leave policy, p.1" vs "Source: leave_policy.pdf page 1" vs no citation at
+  all). The METADATA is exact and machine-readable. The LLM text is not.
+
+  So we have TWO source signals:
+    - answer.answer  -> human-readable, may cite (LLM-generated, Rule 5)
+    - answer.sources -> machine-readable, ALWAYS correct (from metadata)
+
+  The UI shows the LLM's text AND builds a "Sources:" footer from the
+  metadata. The user gets both: the LLM's natural citation and the guaranteed
+  correct citation.
+
+WHY IT MATTERS:
+  This is the "trust but verify" pattern. Never trust the LLM to be your
+  source of truth for structured data. Use the metadata (which YOU attached in
+  Phase 2/3) for anything you need to be exact. Let the LLM be the LLM —
+  fluent, natural, but untrusted for facts.
+
+IN THIS PROJECT:
+  File: src/chatbot.py
+        sources = [
+            (doc.metadata.get("filename", "unknown"),
+             doc.metadata.get("page", 0))
+            for doc in retrieved_context
+        ]
+        return Answer(answer=answer_text, sources=sources)
+
+TRY IT:
+  In test_chatbot.py, print both answer.answer and answer.sources for a
+  question. Notice the sources are EXACT (filename, page) while the answer
+  text's citation is natural language.
+
+DISCUSSION:
+  - Why not just parse the LLM's text for citations? (Fragile — the LLM
+    phrases things differently each time.)
+  - What's the downside of the metadata approach? (It cites ALL retrieved
+    chunks, even ones the LLM didn't actually use. But that's a minor issue —
+    extra citations are better than missing ones.)
+
+--------------------------------------------------------------------------------
+LESSON 6.2 — Response normalization: why the LLM returned a list
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  When we first ran this, the code crashed:
+        AttributeError: 'list' object has no attribute 'lower'
+  Because gemini-3.8-flash returns response.content as a LIST of typed parts:
+        [{'type': 'text', 'text': 'Full-time employees receive 18...', ...}]
+  Older models returned a plain string. The fix was a normalizer:
+        def _extract_text(content) -> str:
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                return "\n".join(p.get("text","") for p in content if p.get("text"))
+            return str(content)
+
+WHY IT MATTERS:
+  This is a REAL-WORLD lesson: LLM APIs change their response shapes between
+  model versions. Your code should NORMALIZE the response into the contract
+  you need (a string), not depend on the model's exact output format. Isolate
+  the model-specific messiness in ONE small function.
+
+IN THIS PROJECT:
+  File: src/chatbot.py
+        def _extract_text(content) -> str: ...
+        answer_text = _extract_text(response.content)
+
+TRY IT:
+  Add a print of type(response.content) before _extract_text. Confirm it's a
+  list for gemini-3.8-flash. (If you switch models, this function saves you.)
+
+DISCUSSION:
+  - Why is a normalizer better than an if/else in the main function?
+    (Separation of concerns — the main function doesn't care about model
+    quirks; the normalizer does.)
+  - What other model quirks might you need to normalize? (Token usage,
+    finish_reason, tool calls, etc.)
+
+--------------------------------------------------------------------------------
+LESSON 6.3 — End-to-end grounding test: the 4-question eval
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  test_chatbot.py is the project's GROUNDING EVALUATION. It runs 4 questions:
+
+    3 "FOUND" questions — the answer IS in the corpus. The LLM must answer
+      correctly AND cite the right policy file.
+        - "How many annual paid leave days are available?" -> leave_policy.pdf
+        - "What is the office start time?"                  -> attendance_policy.pdf
+        - "When is salary credited?"                        -> salary_policy.pdf
+
+    1 "NOT FOUND" question — the answer is deliberately ABSENT. The LLM must
+      REFUSE with the exact NOT_FOUND_STRING.
+        - "What is the company's maternity insurance provider?" -> must refuse
+
+  The test passes only if:
+    - Found questions: LLM did NOT refuse AND the expected file appears in
+      sources (or text).
+    - Not-found question: LLM DID refuse (returned the exact string).
+
+  Live run result: 4/4. The LLM answered the 3 grounded questions correctly
+  with citations, and REFUSED the maternity question.
+
+WHY IT MATTERS:
+  This is the single most important test in the project. It doesn't just check
+  "does the LLM work" — it checks "does the LLM tell the truth." A system
+  that answers grounded questions but INVENTS answers for ungrounded ones is
+  a liability, not a product. This eval is your regression test: run it every
+  time you change the prompt, the model, or the retrieval.
+
+IN THIS PROJECT:
+  File: test_chatbot.py
+  Run:  .venv\Scripts\python.exe test_chatbot.py
+  Expected output: "Grounding accuracy: 4/4 correct."
+
+TRY IT:
+  Run test_chatbot.py. Then modify the prompt (e.g. remove Rule 3) and re-run.
+  Watch the not-found question FAIL. This teaches students that the eval is a
+  real safety net, not a formality.
+
+DISCUSSION:
+  - Why include a NOT FOUND question in the eval? (It's the hardest case —
+    the LLM is tempted to answer. If it passes this, it's honest.)
+  - What would you add to this eval to make it more robust? (More questions,
+    paraphrased questions, questions that span two policies, etc.)
+
+================================================================================
+MODULE 7 — THE UI LAYER (PHASE 7: STREAMLIT)
+================================================================================
+
+Goal: students see how the pipeline is wired into a real chat interface, and
+learn the Streamlit-specific gotchas (re-runs, session state, caching).
+
+--------------------------------------------------------------------------------
+LESSON 7.1 — Streamlit's re-run model: why you cache the vector store
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  Streamlit re-runs the ENTIRE app.py top-to-bottom on every interaction
+  (every click, every keystroke in a widget). This is Streamlit's core
+  programming model, and it's surprising to newcomers.
+
+  If you wrote:
+        vector_store = create_vector_store(chunks)  # at module level
+  you'd pay the embedding API cost on EVERY interaction. The fix:
+        @st.cache_resource
+        def _get_vector_store(): ...
+
+  @st.cache_resource runs the function ONCE per server session and returns the
+  same object on every re-run. The store is built (or attached) exactly once.
+
+WHY IT MATTERS:
+  This is the #1 Streamlit gotcha. Without caching, your chatbot is slow and
+  expensive. Students need to understand that "the app re-runs" is why you
+  store expensive things in @st.cache_resource and conversation state in
+  st.session_state.
+
+IN THIS PROJECT:
+  File: app.py
+        @st.cache_resource
+        def _get_vector_store():
+            if os.path.isdir(CHROMA_DIR) and os.listdir(CHROMA_DIR):
+                return _attach_existing_store()   # fast path
+            # slow path: wipe + rebuild
+            shutil.rmtree(CHROMA_DIR, ignore_errors=True)
+            documents = load_documents("data")
+            chunks = split_documents(documents, chunk_size=800, chunk_overlap=120)
+            return create_vector_store(chunks)
+
+TRY IT:
+  Run the app twice in a row. The first run may take a few seconds (build or
+  attach). The second run is instant. Add a print in _get_vector_store —
+  confirm it only prints once per session, not per interaction.
+
+DISCUSSION:
+  - Why @st.cache_resource and not @st.cache? (cache_resource is for
+    non-serializable objects like a DB connection; @st.cache is for return
+    values you want to pickle.)
+  - What's the difference between the "attach" path and the "rebuild" path?
+
+--------------------------------------------------------------------------------
+LESSON 7.2 — "Rebuild if missing, else load": the fast path
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  _get_vector_store() has two paths:
+    - FAST: ./chroma_db exists -> attach to it. No corpus-embedding call.
+      Only the QUESTION gets embedded per query. This is the common case.
+    - SLOW: ./chroma_db missing -> wipe + rebuild from PDFs. One embeddings
+      API call. This is the first-run / after-deleting-the-folder case.
+
+  The fast path is why restarting the app is instant: the vectors are already
+  on disk. You're just reconnecting.
+
+WHY IT MATTERS:
+  This is good software design: idempotent startup. The app doesn't care if
+  the store exists or not — it handles both. No "delete the folder manually"
+  step for the user.
+
+IN THIS PROJECT:
+  File: app.py, _get_vector_store() + _attach_existing_store()
+  The attach path creates a new Chroma object pointing at the same
+  persist_directory — it reconnects to the existing data.
+
+TRY IT:
+  Delete ./chroma_db. Run the app. Watch it rebuild (slow path). Run it again.
+  Watch it attach (fast path). Time both.
+
+DISCUSSION:
+  - Why do we still need the embedding function on the ATTACH path?
+    (similarity_search must embed the QUESTION, even though the corpus is
+    already embedded.)
+  - What if the PDFs changed but ./chroma_db still exists? (Stale data! This
+    is why we want a "rebuild" button — see Lesson 7.4.)
+
+--------------------------------------------------------------------------------
+LESSON 7.3 — Persistent chat history: st.session_state
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  st.session_state is the ONLY place in Streamlit that survives re-runs.
+  Everything else (variables, local state) is recreated on each re-run.
+
+  We store the conversation as a list:
+        st.session_state.messages = [
+            {"role": "user",      "content": "When is salary credited?"},
+            {"role": "assistant", "content": Answer(...)},
+            ...
+        ]
+
+  On every re-run, we:
+    1. Render ALL messages from session_state (the history).
+    2. Read the new question from st.chat_input.
+    3. If there's a new question, append it, run the pipeline, append the
+       answer, and re-render.
+
+  This is what makes it feel like a CHATBOT (history persists) instead of a
+  one-shot form.
+
+WHY IT MATTERS:
+  Understanding session_state is essential for any non-trivial Streamlit app.
+  It's the bridge between "Streamlit re-runs everything" and "the user sees a
+  persistent conversation."
+
+IN THIS PROJECT:
+  File: app.py
+        if "messages" not in st.session_state:
+            st.session_state.messages = []
+        for msg in st.session_state.messages:
+            with st.chat_message(msg["role"]): ...
+        question = st.chat_input("Ask a question about the HR policies")
+        if question:
+            ... run pipeline ...
+            st.session_state.messages.append(...)
+
+TRY IT:
+  Run the app. Ask 3 questions. Scroll up — all 3 are in the history. Refresh
+  the browser page — history is gone (session_state is per browser session).
+
+DISCUSSION:
+  - Why store Answer objects (not just strings) in session_state?
+    (So we can re-render the structured sources on re-run without calling the
+    LLM again.)
+  - What's the difference between st.session_state and @st.cache_resource?
+
+--------------------------------------------------------------------------------
+LESSON 7.4 — Rendering: the "not found" special case + sources footer
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  The UI has two rendering paths for the assistant's reply:
+    - NORMAL: st.markdown(answer.answer) + a "Sources:" caption built from
+      answer.sources (de-duplicated).
+    - NOT FOUND: st.warning(answer.answer) — an amber box, visually distinct
+      from a normal answer.
+
+  The detection is the same as the test:
+        if NOT_FOUND_STRING.lower() in answer.answer.lower():
+            st.warning(...)
+        else:
+            _render_answer(...)
+
+WHY IT MATTERS:
+  The "not found" case MUST look different from a real answer. If a user asks
+  about maternity insurance and gets a confident-looking (but actually
+  "not found") answer in the same style as real answers, they'll trust it.
+  The visual distinction (warning box) is part of the trust story.
+
+IN THIS PROJECT:
+  File: app.py
+        def _render_answer(answer):
+            st.markdown(answer.answer)
+            if answer.sources:
+                # de-dup (filename, page) pairs, render as a caption
+                ...
+                st.caption(f"Sources: {sources_text}")
+
+TRY IT:
+  Run the app. Ask "What is the office start time?" (normal answer with
+  sources). Then ask "What is the company's maternity insurance provider?"
+  (warning box, no sources). Compare the two renderings.
+
+DISCUSSION:
+  - Why de-duplicate the sources? (Retrieval can return the same chunk's
+    metadata twice if it's near the boundary; showing "leave_policy.pdf p.1,
+    leave_policy.pdf p.1" is noisy.)
+  - Should the "Sources" footer show ALL retrieved chunks or only the ones the
+    LLM actually cited? (Design question — currently all retrieved, which is
+    simpler and safer.)
+
+--------------------------------------------------------------------------------
+LESSON 7.5 — Tying it all together: the full request lifecycle
+--------------------------------------------------------------------------------
+
+CONCEPT:
+  Trace one user question through the app, end to end:
+
+    1. User types "When is salary credited?" and hits enter.
+    2. Streamlit re-runs app.py.
+    3. _get_vector_store() returns the cached store (fast path, attach).
+    4. History is rendered from session_state.
+    5. The new question is read from chat_input.
+    6. retrieve_context(store, question, k=3) -> top-3 chunks (Phase 5).
+       - This embeds the QUESTION (API call).
+    7. answer_question(question, chunks) -> Answer (Phase 6).
+       - This embeds nothing; it calls the LLM (API call).
+    8. The answer is rendered (markdown or warning box).
+    9. The Answer is appended to session_state.
+    10. Next re-run, the whole conversation re-renders.
+
+  Two API calls per question: one embedding (query), one LLM (answer).
+  The corpus is embedded ONCE at build time, never per question.
+
+WHY IT MATTERS:
+  This is the "big picture" lesson. Students should be able to draw this
+  diagram from memory. It shows where the costs are (per-question: embed +
+  LLM; one-time: corpus embed), where the state lives (chroma_db on disk,
+  session_state in memory), and how the 7 phases compose into a single
+  request.
+
+IN THIS PROJECT:
+  This is the whole app.py. The function calls in lines ~135-139 are the
+  pipeline:
+        retrieved = retrieve_context(vector_store, question, k=RETRIEVAL_K)
+        answer = answer_question(question, retrieved)
+
+TRY IT:
+  (Capstone) Add a timer around retrieve_context and answer_question. Print
+  how long each takes. Confirm the embedding call (retrieval) is faster than
+  the LLM call (generation). This builds intuition about where latency lives.
+
+DISCUSSION:
+  - Which step is the bottleneck? (Almost always the LLM call, not retrieval.)
+  - If you had to make this 2x faster, what would you optimize? (Parallelize
+    retrieval + LLM? Cache common questions? Use a faster LLM model?)
+
+================================================================================
+APPENDIX A — CONCEPT CHECKLIST (what a student should be able to explain)
+================================================================================
+
+After completing all 7 modules, a student should be able to answer:
+
+  1. What problem does RAG solve that a bare LLM cannot?
+  2. Why is chunk size important? What happens if it's too big / too small?
+  3. What is chunk overlap and why do we use it?
+  4. What is a "separator" and why does the order of the list matter?
+  5. Why must metadata be preserved through the split?
+  6. What is an embedding and how does it enable "search by meaning"?
+  7. Why did we use an API for embeddings instead of a local model?
+  8. What is a vector store and why not just a Python list?
+  9. Why does "rebuild" require wiping the folder?
+ 10. What does similarity_search actually do?
+ 11. What is k and how do you tune it?
+ 12. Why is rank-1 accuracy a good eval signal?
+ 13. What are the 5 grounding rules and what does each prevent?
+ 14. Why is the "not found" string a contract, not a suggestion?
+ 15. Why do sources come from metadata, not from parsing LLM text?
+ 16. What is the Answer dataclass and why two source signals?
+ 17. Why did response.content come back as a list? How did we handle it?
+ 18. What's the grounding eval and why include a not-found question?
+ 19. Why does Streamlit re-run the whole app and how does that affect design?
+ 20. Why @st.cache_resource for the store and st.session_state for history?
+ 21. What's the fast path vs slow path for the vector store?
+ 22. Why does the "not found" case render differently in the UI?
+ 23. How many API calls happen per question and where?
+ 24. Draw the full request lifecycle from "user types question" to "answer
+      rendered."
+
+================================================================================
+APPENDIX B — PROJECT FILE MAP
+================================================================================
+
+  app.py                     Phase 7 — Streamlit UI (wires 2-6 together)
+  src/document_loader.py     Phase 2 — load_documents()  PDFs -> Documents
+  src/text_splitter.py       Phase 3 — split_documents() Documents -> chunks
+  src/vector_store.py        Phase 4 — create_vector_store() chunks -> DB
+  src/retriever.py           Phase 5 — retrieve_context() question -> chunks
+  src/chatbot.py             Phase 6 — answer_question() chunks -> Answer
+  test_loader.py             Phase 2 test harness
+  test_splitter.py           Phase 3 test harness
+  test_vector_store.py       Phase 4 test harness (wipes chroma_db)
+  test_retriever.py          Phase 5 test harness (wipes chroma_db, k=3)
+  test_chatbot.py            Phase 6 grounding eval (wipes chroma_db, 4 Qs)
+  data/*.pdf                 The 3 policy PDFs (the "knowledge base")
+  chroma_db/                 Generated vector store (gitignored)
+  requirements.txt           Pinned dependencies
+  .env                       GOOGLE_API_KEY (gitignored)
+
+================================================================================
+APPENDIX C — TEACHING PACE SUGGESTION
+================================================================================
+
+  Session 1 (Foundations + Data Prep):  Module 1 (all) + Module 2 (all)
+            Hands-on: run test_loader.py and test_splitter.py, tweak chunk
+            params, observe.
+
+  Session 2 (Embeddings + Retrieval):   Module 3 (all) + Module 4 (all)
+            Hands-on: run test_vector_store.py and test_retriever.py, tweak
+            k, observe rank-1 accuracy.
+
+  Session 3 (Grounding + Generation):   Module 5 (all) + Module 6 (all)
+            Hands-on: run test_chatbot.py, modify the prompt, watch the
+            grounding eval fail/pass.
+
+  Session 4 (UI + Capstone):            Module 7 (all) + capstone exercises
+            Hands-on: run the Streamlit app, ask questions, add the rebuild
+            button, time the pipeline.
+
+  Total: ~4 sessions, or compress to 3 if students are comfortable.
+
+================================================================================
+END OF GUIDE
+================================================================================

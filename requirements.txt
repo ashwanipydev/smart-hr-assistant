@@ -1,0 +1,15 @@
+# Pinned for Python 3.12 (prebuilt wheels only — no C compiler on this machine).
+# Verified working: Python 3.12.10. Do not loosen these without verifying a
+# wheel exists for your interpreter. (Python 3.15 is NOT supported — onnxruntime,
+# a hard chromadb dependency, has no cp315 wheel.)
+numpy>=2.1
+streamlit>=1.68.0
+python-dotenv>=1.2.4
+pypdf>=7.4.0
+langchain>=1.7.0
+langchain-community>=0.4.2
+langchain-text-splitters>=1.2.0
+langchain-google-genai>=4.6.0
+langchain-chroma>=1.2.0
+chromadb>=1.5.9
+rank-bm25>=0.2.2

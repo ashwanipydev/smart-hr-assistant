@@ -1,0 +1,173 @@
+================================================================================
+INSTRUCTOR QUICK START — Smart HR Policy Assistant (RAG Teaching Project)
+================================================================================
+
+Companion to RAG_TEACHING_GUIDE.txt. This is the one-pager: what to set up,
+what to run, and what to demo in each session. The full conceptual detail is
+in the guide — this file is your run-of-show.
+
+--------------------------------------------------------------------------------
+0. BEFORE THE FIRST SESSION (one-time setup, ~15 min)
+--------------------------------------------------------------------------------
+
+  1. Confirm a working Python 3.12 venv exists in this folder:
+         .venv\Scripts\python.exe --version       -> should say 3.12.x
+     If missing, recreate it (NEVER use bare `python` — that's global 3.15):
+         C:\Users\dataman\AppData\Local\Programs\Python\Python312\python.exe ^
+             -m venv .venv
+         .venv\Scripts\pip install -r requirements.txt
+
+  2. Confirm the API key is present:
+         .env  must contain  GOOGLE_API_KEY=...
+     (Works with gemini-embedding-001 and gemini-3.8-flash.)
+
+  3. Pre-warm the vector store so session demos start fast:
+         $env:PYTHONIOENCODING='utf-8'
+         .venv\Scripts\python.exe test_vector_store.py
+     (Wipes + rebuilds ./chroma_db, confirms count=6.)
+
+  4. Smoke-test the whole pipeline end to end:
+         .venv\Scripts\python.exe test_chatbot.py
+     Expected: "Grounding accuracy: 4/4 correct."
+
+  NOTE ON WINDOWS CONSOLE: prefix every run with
+         $env:PYTHONIOENCODING='utf-8'
+  so non-ASCII chars in the PDFs don't crash the cp1252 console.
+
+--------------------------------------------------------------------------------
+SESSION 1 — Foundations + Data Prep
+   (Guide: Module 1 + Module 2)
+--------------------------------------------------------------------------------
+
+  DEMO 1 — The hallucination (hook, no code):
+     Open a general LLM chat (no docs). Ask "What is our company's annual
+     paid leave policy?" Let it invent one. That fake answer is the enemy.
+
+  DEMO 2 — Load the PDFs:
+     .venv\Scripts\python.exe test_loader.py
+     Talk about: 3 Documents, one per page, each with metadata
+     (source, filename, page, total_pages). Metadata = the citation backbone.
+
+  DEMO 3 — Chunk it and watch the knobs:
+     .venv\Scripts\python.exe test_splitter.py
+     -> 3 docs -> 6 chunks, sizes 636-784 chars.
+     THEN have students edit chunk_size in src/text_splitter.py (800 -> 400
+     -> 1500) and re-run. Watch the chunk count change. This is the "chunk
+     size matters" lesson made concrete.
+
+  TAKE-AWAY: RAG quality is set at INDEX time. Bad chunks = bad retrieval.
+
+--------------------------------------------------------------------------------
+SESSION 2 — Embeddings + Retrieval
+   (Guide: Module 3 + Module 4)
+--------------------------------------------------------------------------------
+
+  DEMO 4 — Build the vector store (the "search by meaning" reveal):
+     .venv\Scripts\python.exe test_vector_store.py
+     -> count=6, persisted to ./chroma_db. Explain: each chunk now has a
+     vector; "similar meaning" = "short vector distance."
+
+  DEMO 5 — Retrieval rank-1 accuracy:
+     .venv\Scripts\python.exe test_retriever.py
+     -> 4/4 top-1 correct. Show that rank 3 is usually the WRONG policy
+     (tight clusters). This is your retrieval health signal.
+
+  DEMO 6 — The k dial:
+     In test_retriever.py change k: 3 -> 1 (still correct?) and 3 -> 6
+     (what irrelevant chunks appear?). Precision vs recall, made live.
+
+  TAKE-AWAY: Retrieval is a SEARCH, not an answer. k is the cheapest knob.
+
+--------------------------------------------------------------------------------
+SESSION 3 — Grounding + Generation (the payoff)
+   (Guide: Module 5 + Module 6)
+--------------------------------------------------------------------------------
+
+  DEMO 7 — The grounding eval (star of the show):
+     .venv\Scripts\python.exe test_chatbot.py
+     -> 4/4. 3 questions answered with citations, 1 REFUSED with the exact
+     "Information not found" string.
+
+  DEMO 8 — Break it on purpose (most convincing demo in the course):
+     Open src/chatbot.py, comment out Rule 3 in SYSTEM_PROMPT (the "respond
+     exactly" escape hatch). Re-run test_chatbot.py. The maternity question
+     now INVENTS a provider. Un-comment it. Re-run. It refuses again.
+     Punchline: GROUNDING IS A PROMPTING TECHNIQUE, not a model feature.
+
+  DEMO 9 — Two source signals:
+     Print answer.answer (natural-language citation) vs answer.sources
+     (exact (filename, page) from metadata). Explain "trust but verify."
+
+  TAKE-AWAY: The LLM is fluent but untrusted for facts. The prompt + metadata
+  make it honest and auditable.
+
+--------------------------------------------------------------------------------
+SESSION 4 — UI + Capstone
+   (Guide: Module 7)
+--------------------------------------------------------------------------------
+
+  DEMO 10 — Run the chatbot:
+     .venv\Scripts\streamlit.exe run app.py
+     -> http://localhost:850x
+     Ask the 4 eval questions in the UI. 3 get markdown answers + a
+     "Sources:" footer; the maternity one renders in an amber warning box.
+
+  DEMO 11 — The fast path:
+     Refresh the page / ask again. The store ATTACHES (instant) because
+     ./chroma_db exists. Delete ./chroma_db, refresh — it REBUILDS (slow).
+     This teaches the Streamlit re-run model + @st.cache_resource.
+
+  CAPSTONE EXERCISES (pick 2-3 for students):
+     a. Add a sidebar "Rebuild vector store" button (st.cache_resource.clear()
+        + rmtree + rebuild). Teaches cache invalidation.
+     b. Add a timer around retrieve_context and answer_question; print
+        elapsed. Confirms the LLM call is the bottleneck.
+     c. Add a 5th eval question that spans TWO policies. Does retrieval
+        still get it? What k do you need?
+     d. Lower RETRIEVAL_K to 1 in app.py. Ask a question whose answer is in
+        chunk 2 of the top policy. Does it now refuse? (Recall cost.)
+
+  TAKE-AWAY: The 7 phases compose into one request. Two API calls per
+  question (embed the query + call the LLM); the corpus is embedded once.
+
+--------------------------------------------------------------------------------
+COURSE AT A GLANCE (24 concepts)
+--------------------------------------------------------------------------------
+
+  M1  Why RAG              : LLM limits, hallucination, 2 naive fixes, RAG idea
+  M2  Data prep            : load, metadata, why chunk, size, overlap,
+                             separators, metadata-through-split
+  M3  Embeddings/store     : what's an embedding, API vs local, Chroma,
+                             rebuild=wipe
+  M4  Retrieval            : similarity_search, k dial, rank-1 accuracy
+  M5  Grounding (prompt)   : 5 rules, not-found contract, prompt structure
+  M6  Generation           : Answer dataclass, response normalization,
+                             4-question eval
+  M7  UI                   : re-run model, fast/slow path, session_state,
+                             rendering, full lifecycle
+
+  Full list of 24 checkpoint questions: RAG_TEACHING_GUIDE.txt, Appendix A.
+
+--------------------------------------------------------------------------------
+FILE MAP (where each concept lives)
+--------------------------------------------------------------------------------
+
+  app.py                    Phase 7  UI (wires 2-6 together)
+  src/document_loader.py    Phase 2  load_documents()
+  src/text_splitter.py      Phase 3  split_documents()
+  src/vector_store.py       Phase 4  create_vector_store()
+  src/retriever.py          Phase 5  retrieve_context()
+  src/chatbot.py            Phase 6  answer_question()
+  test_loader.py            Phase 2 test harness
+  test_splitter.py          Phase 3 test harness
+  test_vector_store.py      Phase 4 test harness (wipes chroma_db)
+  test_retriever.py         Phase 5 test harness (k=3)
+  test_chatbot.py           Phase 6 grounding eval (4 questions)
+  data/*.pdf                The 3 policy PDFs (knowledge base)
+  chroma_db/                Generated vector store (gitignored)
+  RAG_TEACHING_GUIDE.txt    Full curriculum (this course)
+  RAG_INSTRUCTOR_QUICKSTART.txt  This file
+
+================================================================================
+END
+================================================================================
